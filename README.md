@@ -51,6 +51,27 @@ curl --fail http://127.0.0.1:18322/api/auth/login \
 
 15:00 配线员比对纹样留出参考框，15:30 复绣师领取色线托盘。每个名额代表一个待复绣框的补线托盘。整框只取异常最明显的测次，优先覆盖尚少的颜色。托盘上附受影响的比值轴和缺色百分点，复绣师据此展开对应色区。
 
+## 同框复绣配包执行
+
+审批发布后，同一复绣框可拆给几位复绣师并行，规则落在 `backend/src/domain/rework.py`（纯函数，可离线单测）：
+
+- 每包写明 `cover_color`（盖掉哪色底线）、`add_color`（补哪色）、`points`（点数），并在 `basis` 里回读参考中心、目标/实占比、各色缺口与发出前色差。
+- 一组配包发出前做全排列校验（`validate_dispatch`）：任意领取顺序下都须逐包缩小与获批参考的 ILR 色差，且任何盖色都不透支当前底线，否则整组拒绝发出。先沿盖→补方向求出严格单调下降的最大安全点数，再按工位数等分，余数并入末包。
+- 晚到的复点用 `POST /api/rework-groups/{id}/recount` 更正原照片并按纹样重算参考中心；已开缝的包方案冻结，仍照原包点数收实缝回执。
+- 已开缝用 `.../receipt` 按原包点数登记实缝；未开缝整组等回执齐后，由审核员调用 `.../revalidate` 按实缝点数整组重算色差。通过置 `verified`，过不了置 `stopped` 停缝；`.../return` 退盘腾出格位。
+- 复点与开缝并发时，每个事件在同一行锁内取组内单调 `seq`，按确认先后串行裁决，可在 `GET /api/rework-groups/{id}` 回读完整事件流与每包配色依据。
+
+| 接口 | 角色 | 含义 |
+|---|---|---|
+| `POST /api/runs/{id}/rework-groups` | analyst | 为某 motif/frame 生成并校验发出一组配包 |
+| `GET /api/runs/{id}/rework-groups` | 已登录 | 列出该发布下的配包组 |
+| `GET /api/rework-groups/{id}` | 已登录 | 配包组状态、分包依据与确认事件流 |
+| `POST /api/rework-groups/{id}/open` | 已登录 | 开缝领取某包（冻结方案） |
+| `POST /api/rework-groups/{id}/receipt` | 已登录 | 按原包点数提交实缝回执 |
+| `POST /api/rework-groups/{id}/return` | 已登录 | 退盘腾格，整组停缝 |
+| `POST /api/rework-groups/{id}/revalidate` | reviewer | 回执齐后按实缝点数整组重验 |
+| `POST /api/rework-groups/{id}/recount` | analyst | 晚到复点更正原照片并重算参考 |
+
 模拟六种纹样及不同大小拍摄框，共 180 张覆盖单。等比放大非零覆盖次数应保持坐标和还原构成，零覆盖按半点处理。少于四十点或同一纹样少于三个不同参考框时拒绝计算。
 
 ## 观测与算法
